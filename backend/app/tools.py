@@ -13,7 +13,7 @@ from .db import SessionLocal
 from .models import HCP, Interaction
 
 
-def _llm():
+def _llm() -> ChatGroq:
     return ChatGroq(model=os.getenv("GROQ_MODEL", "gemma2-9b-it"), temperature=0.1)
 
 
@@ -32,13 +32,8 @@ _EXTRACT_SYS = (
 )
 
 
-def _extract_fields(text: str) -> dict:
-    today = date.today().isoformat()
-    msg = [
-        {"role": "system", "content": _EXTRACT_SYS.format(today=today)},
-        {"role": "user", "content": text},
-    ]
-    raw = _llm().invoke(msg).content.strip()
+def _parse_json_response(raw: str) -> dict:
+    """Strip markdown code fences and parse JSON from LLM response."""
     if raw.startswith("```"):
         raw = raw.strip("`")
         if raw.lower().startswith("json"):
@@ -48,6 +43,16 @@ def _extract_fields(text: str) -> dict:
         return json.loads(raw)
     except Exception:
         return {}
+
+
+def _extract_fields(text: str) -> dict:
+    today = date.today().isoformat()
+    msg = [
+        {"role": "system", "content": _EXTRACT_SYS.format(today=today)},
+        {"role": "user", "content": text},
+    ]
+    raw = _llm().invoke(msg).content.strip()
+    return _parse_json_response(raw)
 
 
 def make_tools(session_id: str):
@@ -82,14 +87,8 @@ def make_tools(session_id: str):
             {"role": "user", "content": prompt},
         ]
         raw = _llm().invoke(msg).content.strip()
-        if raw.startswith("```"):
-            raw = raw.strip("`")
-            if raw.lower().startswith("json"):
-                raw = raw[4:]
-            raw = raw.strip()
-        try:
-            patch = json.loads(raw)
-        except Exception:
+        patch = _parse_json_response(raw)
+        if not patch:
             return "Could not parse correction. Try again with a clearer instruction."
         store.update_draft(session_id, patch)
         return f"Updated fields: {list(patch.keys())}"
@@ -99,20 +98,19 @@ def make_tools(session_id: str):
         """Search the HCP directory by partial name. Use when the rep mentions a name
         that may be ambiguous or to verify spelling before logging. Returns up to 5
         matches as JSON."""
-        db = SessionLocal()
-        try:
+        with SessionLocal() as db:
             q = f"%{query}%"
             rows = db.query(HCP).filter(HCP.name.ilike(q)).limit(5).all()
             data = [{"name": r.name, "specialty": r.specialty, "city": r.city} for r in rows]
             return json.dumps(data) if data else "No matches."
-        finally:
-            db.close()
 
     @tool
-    def suggest_followups() -> str:
+    def suggest_followups(reason: str = "user requested") -> str:
         """Generate three concrete follow-up actions based on the current draft.
         Use when the rep asks 'what next', or proactively after submitting. Result
-        is shown in the 'AI Suggested Follow-ups' panel of the UI."""
+        is shown in the 'AI Suggested Follow-ups' panel of the UI. Pass a short
+        `reason` describing why follow-ups are being generated (e.g. 'rep asked'
+        or 'after submit')."""
         current = store.get_draft(session_id)
         if not current:
             return "Draft is empty; log the interaction first."
@@ -127,15 +125,14 @@ def make_tools(session_id: str):
         return "Suggested follow-ups: " + " | ".join(items)
 
     @tool
-    def submit_interaction() -> str:
+    def submit_interaction(confirm: str = "yes") -> str:
         """Persist the current draft to the database. Use when the rep says 'log it',
-        'save', 'submit', or sends the literal text 'submit this interaction'. Returns
-        the saved row id."""
+        'save', 'submit', or sends the literal text 'submit this interaction'.
+        Pass `confirm='yes'` to proceed. Returns the saved row id."""
         current = store.get_draft(session_id)
         if not current.get("hcp_name"):
             return "Cannot submit: hcp_name is missing. Ask the rep for the HCP name."
-        db = SessionLocal()
-        try:
+        with SessionLocal() as db:
             row = Interaction(
                 hcp_name=current.get("hcp_name"),
                 interaction_type=current.get("interaction_type"),
@@ -154,7 +151,5 @@ def make_tools(session_id: str):
             db.refresh(row)
             store.set_saved_id(session_id, row.id)
             return f"Saved interaction id={row.id}."
-        finally:
-            db.close()
 
     return [log_interaction, edit_interaction, search_hcp, suggest_followups, submit_interaction]

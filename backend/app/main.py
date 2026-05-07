@@ -44,10 +44,19 @@ def chat(payload: ChatIn):
     history.append(user_message(payload.message))
 
     graph = build_graph(sid)
-    try:
-        result = graph.invoke({"messages": history}, {"recursion_limit": 8})
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Agent error: {e}")
+    last_err: Exception | None = None
+    result = None
+    for attempt in range(2):
+        try:
+            result = graph.invoke({"messages": history}, {"recursion_limit": 8})
+            last_err = None
+            break
+        except Exception as e:
+            last_err = e
+            if "tool_use_failed" not in str(e):
+                break
+    if last_err is not None or result is None:
+        raise HTTPException(status_code=500, detail=f"Agent error: {last_err}")
 
     _history[sid] = result["messages"]
     final_ai = next((m for m in reversed(result["messages"]) if m.type == "ai" and not getattr(m, "tool_calls", None)), None)

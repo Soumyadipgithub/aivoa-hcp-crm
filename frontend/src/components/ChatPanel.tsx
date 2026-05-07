@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import type { AppDispatch, RootState } from "../store";
 import { pushMessage, setBusy, setDraft, setSavedId, setSuggestions } from "../store";
@@ -11,6 +11,19 @@ export default function ChatPanel() {
   const busy = useSelector((s: RootState) => s.busy);
   const savedId = useSelector((s: RootState) => s.savedId);
   const [text, setText] = useState("");
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = taRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 140) + "px";
+  }, [text]);
+
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: "smooth" });
+  }, [messages, busy]);
 
   async function send(message: string) {
     if (!message.trim() || busy) return;
@@ -40,7 +53,7 @@ export default function ChatPanel() {
         </div>
       </div>
 
-      <div className="chat-body">
+      <div className="chat-body" ref={bodyRef}>
         {messages.length === 0 && (
           <div className="bubble assistant intro">
             Log interaction details here (e.g., "Met Dr. Smith, discussed Product X efficacy,
@@ -57,11 +70,18 @@ export default function ChatPanel() {
       </div>
 
       <div className="chat-composer">
-        <input
-          placeholder="Describe interaction…"
+        <textarea
+          ref={taRef}
+          rows={1}
+          placeholder="Describe interaction…   (Enter to send · Shift+Enter for newline)"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") send(text); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              send(text);
+            }
+          }}
           disabled={busy}
         />
         <button
